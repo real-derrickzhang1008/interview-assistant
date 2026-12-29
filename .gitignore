@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Build & packaging outputs
+build/
+dist/
+*.exe
+*.spec.bak
+
+# Local runtime data, personal resumes & Whisper model weights (NEVER commit)
+data/profiles.db
+data/profiles.db-*
+data/models/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Secrets, settings & logs (NEVER commit)
+.env
+.env.*
+settings.json
+*.log
+*.log.*
+*.pem
+*.key
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,303 @@
+/* Interview Assistant - Qt Stylesheet */
+
+QMainWindow {
+    background-color: #1e1e2e;
+    color: #cdd6f4;
+}
+
+QWidget {
+    background-color: #1e1e2e;
+    color: #cdd6f4;
+    font-size: 13px;
+    font-family: "Microsoft YaHei", "Segoe UI", sans-serif;
+}
+
+QGroupBox {
+    border: 1px solid #45475a;
+    border-radius: 6px;
+    margin-top: 8px;
+    padding-top: 14px;
+    font-weight: bold;
+    color: #cdd6f4;
+}
+
+QGroupBox::title {
+    subcontrol-origin: margin;
+    left: 12px;
+    padding: 0 4px;
+}
+
+QTextEdit, QPlainTextEdit, QLineEdit {
+    background-color: #313244;
+    border: 1px solid #45475a;
+    border-radius: 4px;
+    padding: 6px;
+    color: #cdd6f4;
+    selection-background-color: #89b4fa;
+    selection-color: #1e1e2e;
+}
+
+QTextEdit:focus, QPlainTextEdit:focus, QLineEdit:focus {
+    border-color: #89b4fa;
+}
+
+QTextEdit[readOnly="true"], QPlainTextEdit[readOnly="true"] {
+    background-color: #181825;
+}
+
+QPushButton {
+    background-color: #45475a;
+    border: 1px solid #585b70;
+    border-radius: 4px;
+    padding: 6px 16px;
+    color: #cdd6f4;
+    font-weight: bold;
+}
+
+QPushButton:hover {
+    background-color: #585b70;
+}
+
+QPushButton:pressed {
+    background-color: #313244;
+}
+
+QPushButton:checked {
+    background-color: #cba6f7;
+    color: #1e1e2e;
+    border-color: #cba6f7;
+}
+
+QPushButton#copyButton,
+QPushButton[text="复制回答"] {
+    background-color: #a6e3a1;
+    color: #1e1e2e;
+    border-color: #a6e3a1;
+}
+
+QPushButton#copyButton:hover,
+QPushButton[text="复制回答"]:hover {
+    background-color: #94e2d5;
+}
+
+QPushButton#primaryActionButton {
+    background-color: #89b4fa;
+    color: #1e1e2e;
+    border-color: #89b4fa;
+    padding: 4px 12px;
+}
+
+QPushButton#primaryActionButton:hover {
+    background-color: #b4befe;
+}
+
+QPushButton#compactButton {
+    padding: 3px 8px;
+    font-size: 12px;
+    font-weight: normal;
+}
+
+QPushButton#stealthButton {
+    padding: 4px 10px;
+    font-size: 12px;
+    background-color: #313244;
+    border-color: #585b70;
+}
+
+QPushButton#stealthButton:checked {
+    background-color: #a6e3a1;
+    color: #1e1e2e;
+    border-color: #a6e3a1;
+}
+
+QPushButton#autoModeButton {
+    padding: 4px 10px;
+    font-size: 12px;
+    background-color: #313244;
+    border-color: #585b70;
+    color: #cdd6f4;
+}
+
+QPushButton#autoModeButton:checked {
+    background-color: #89b4fa;
+    color: #1e1e2e;
+    border-color: #89b4fa;
+}
+
+QPushButton#lockButton {
+    padding: 3px 10px;
+    font-size: 12px;
+    font-weight: normal;
+}
+
+QPushButton#lockButton:checked {
+    background-color: #f9e2af;
+    color: #1e1e2e;
+    border-color: #f9e2af;
+    font-weight: bold;
+}
+
+/* Microphone ("my own voice") button.
+   Selected by objectName, not by text, so it survives language changes. */
+QPushButton#micButton {
+    background-color: #45475a;
+    border-color: #585b70;
+}
+
+QPushButton#micButton:hover {
+    background-color: #585b70;
+}
+
+QPushButton#micButton:checked {
+    background-color: #f38ba8;
+    color: #1e1e2e;
+    border-color: #f38ba8;
+    font-weight: bold;
+}
+
+QPushButton#micButton:disabled {
+    background-color: #313244;
+    border-color: #45475a;
+    color: #6c7086;
+}
+
+QComboBox {
+    background-color: #313244;
+    border: 1px solid #45475a;
+    border-radius: 4px;
+    padding: 6px;
+    color: #cdd6f4;
+}
+
+QComboBox:hover {
+    border-color: #89b4fa;
+}
+
+QComboBox QAbstractItemView {
+    background-color: #313244;
+    color: #cdd6f4;
+    selection-background-color: #45475a;
+}
+
+QMenuBar {
+    background-color: #181825;
+    border-bottom: 1px solid #45475a;
+    color: #cdd6f4;
+}
+
+QMenuBar::item:selected {
+    background-color: #45475a;
+}
+
+QMenu {
+    background-color: #313244;
+    border: 1px solid #45475a;
+    color: #cdd6f4;
+}
+
+QMenu::item:selected {
+    background-color: #45475a;
+}
+
+QTabWidget::pane {
+    border: 1px solid #45475a;
+    border-radius: 4px;
+    background-color: #1e1e2e;
+}
+
+QTabBar::tab {
+    background-color: #313244;
+    border: 1px solid #45475a;
+    border-bottom: none;
+    border-top-left-radius: 4px;
+    border-top-right-radius: 4px;
+    padding: 6px 12px;
+    margin-right: 2px;
+    color: #a6adc8;
+}
+
+QTabBar::tab:selected {
+    background-color: #1e1e2e;
+    color: #cdd6f4;
+    border-bottom: 2px solid #cba6f7;
+}
+
+QScrollArea {
+    border: none;
+}
+
+QScrollBar:vertical {
+    background-color: #1e1e2e;
+    width: 8px;
+    border-radius: 4px;
+}
+
+QScrollBar::handle:vertical {
+    background-color: #45475a;
+    border-radius: 4px;
+    min-height: 20px;
+}
+
+QScrollBar::handle:vertical:hover {
+    background-color: #585b70;
+}
+
+QScrollBar::add-line:vertical,
+QScrollBar::sub-line:vertical {
+    height: 0;
+}
+
+QSplitter::handle {
+    background-color: #45475a;
+}
+
+QStatusBar {
+    background-color: #181825;
+    border-top: 1px solid #45475a;
+    color: #a6adc8;
+    font-size: 12px;
+}
+
+QProgressBar {
+    background-color: #313244;
+    border: 1px solid #45475a;
+    border-radius: 3px;
+}
+
+QProgressBar::chunk {
+    background-color: #89b4fa;
+    border-radius: 2px;
+}
+
+QSpinBox, QDoubleSpinBox {
+    background-color: #313244;
+    border: 1px solid #45475a;
+    border-radius: 4px;
+    padding: 4px;
+    color: #cdd6f4;
+}
+
+QCheckBox {
+    color: #cdd6f4;
+}
+
+QCheckBox::indicator {
+    width: 16px;
+    height: 16px;
+    background-color: #313244;
+    border: 1px solid #45475a;
+    border-radius: 3px;
+}
+
+QCheckBox::indicator:checked {
+    background-color: #89b4fa;
+    border-color: #89b4fa;
+}
+
+QLabel {
+    color: #cdd6f4;
+}
+
+QDialog {
+    background-color: #1e1e2e;
+}

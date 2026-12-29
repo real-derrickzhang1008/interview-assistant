@@ -1,0 +1,11 @@
+PyQt6>=6.5.0
+sounddevice>=0.4.6
+# webrtcvad - removed: needs C++ compiler on Python 3.14
+# Using pure Python energy-based VAD instead (see core/audio/vad.py)
+# pystray / Pillow - removed: using native PyQt6 QSystemTrayIcon
+faster-whisper>=0.10.0
+numpy>=1.24.0
+anthropic>=0.30.0
+openai>=1.0.0
+httpx>=0.25.0
+keyboard>=0.13.5
