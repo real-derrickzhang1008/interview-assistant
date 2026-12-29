@@ -1,10 +1,32 @@
-"""LLM client abstraction."""
+"""LLM client abstraction and shared async HTTP transport helpers."""
 
 from abc import ABC, abstractmethod
 import logging
+import urllib.request
 from typing import Callable, Optional
 
+import httpx
+
 logger = logging.getLogger(__name__)
+
+
+def build_async_http_client(
+    timeout: float = 45.0, *, prefer_ipv4: bool = True
+) -> httpx.AsyncClient:
+    """Create an ``httpx.AsyncClient`` resilient to broken Windows IPv6 routes.
+
+    On many Windows networks ``anyio`` Happy Eyeballs connects to an IPv6
+    endpoint whose TLS handshake is immediately reset (``BrokenResourceError``),
+    causing ``APIConnectionError: Connection error.`` even though IPv4 works.
+    When no system/env proxy is configured and ``prefer_ipv4`` is True, bind
+    the transport to ``0.0.0.0`` so direct connections cleanly use IPv4.
+    """
+    if prefer_ipv4 and not urllib.request.getproxies():
+        return httpx.AsyncClient(
+            transport=httpx.AsyncHTTPTransport(local_address="0.0.0.0"),
+            timeout=timeout,
+        )
+    return httpx.AsyncClient(timeout=timeout)
 
 
 class LLMClient(ABC):

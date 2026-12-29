@@ -3,7 +3,7 @@
 import logging
 from typing import Callable, Optional
 
-from core.llm.base import LLMClient
+from core.llm.base import LLMClient, build_async_http_client
 from core.llm.prompt_builder import (
     build_system_prompt,
     build_user_message,
@@ -48,6 +48,7 @@ class OpenAIClient(LLMClient):
             kwargs: dict = {
                 "api_key": self.api_key,
                 "timeout": 45.0,
+                "http_client": build_async_http_client(timeout=45.0),
             }
             if self.base_url:
                 kwargs["base_url"] = self.base_url
