@@ -42,6 +42,7 @@ class LLMClient(ABC):
         *,
         history: Optional[list[dict[str, str]]] = None,
         job_description: str = "",
+        glossary: str = "",
         on_chunk: Optional[Callable[[str], None]] = None,
     ) -> str:
         """Generate an interview answer (optionally streaming token chunks).
@@ -75,6 +76,10 @@ class LLMClient(ABC):
         """Check if client is configured and ready."""
         ...
 
+    async def warm_up(self) -> None:
+        """Pre-establish DNS/TLS connection pool (zero tokens, zero cost)."""
+        return None
+
     async def close(self) -> None:
         """Release underlying HTTP resources (optional)."""
         return None
@@ -86,6 +91,11 @@ class LLMRouter:
     def __init__(self) -> None:
         self._clients: dict[str, LLMClient] = {}
         self._active: str = ""
+        self._glossary: str = ""
+
+    def set_glossary(self, glossary: str) -> None:
+        """Set default domain glossary forwarded to LLM clients."""
+        self._glossary = (glossary or "").strip()
 
     def register(self, key: str, client: LLMClient) -> None:
         """Register an LLM client."""
@@ -129,9 +139,10 @@ class LLMRouter:
         *,
         history: Optional[list[dict[str, str]]] = None,
         job_description: str = "",
+        glossary: str = "",
         on_chunk: Optional[Callable[[str], None]] = None,
     ) -> str:
-        """Generate an answer with streaming, multi-turn history, and JD."""
+        """Generate an answer with streaming, multi-turn history, JD, and glossary."""
         # Respect test monkeypatches of router.generate_answer
         if "generate_answer" in self.__dict__:
             return await self.generate_answer(
@@ -147,19 +158,41 @@ class LLMRouter:
             logger.error(f"LLM client '{client.name}' is not available")
             return "错误：LLM 客户端未配置 API Key"
 
+        eff_glossary = glossary if glossary else self._glossary
         try:
-            return await client.generate_answer(
-                question,
-                profile_text,
-                language,
-                user_message,
-                history=history,
-                job_description=job_description,
-                on_chunk=on_chunk,
-            )
+            try:
+                return await client.generate_answer(
+                    question,
+                    profile_text,
+                    language,
+                    user_message,
+                    history=history,
+                    job_description=job_description,
+                    glossary=eff_glossary,
+                    on_chunk=on_chunk,
+                )
+            except TypeError:
+                return await client.generate_answer(
+                    question,
+                    profile_text,
+                    language,
+                    user_message,
+                    history=history,
+                    job_description=job_description,
+                    on_chunk=on_chunk,
+                )
         except Exception as e:
             logger.error(f"LLM generation failed: {e}")
             return f"生成回答失败: {e}"
+
+    async def warm_up(self) -> None:
+        """Warm up TLS/HTTP connection for the active LLM client (no tokens billed)."""
+        client = self._active_client
+        if client is not None and client.is_available():
+            try:
+                await client.warm_up()
+            except Exception as e:
+                logger.debug(f"LLM warm-up skipped: {e}")
 
     async def close_all(self) -> None:
         """Close all registered async clients cleanly."""

@@ -7,9 +7,9 @@ from typing import Any
 
 from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QTabWidget,
-    QWidget, QFormLayout, QComboBox, QLineEdit,
-    QSpinBox, QDoubleSpinBox, QCheckBox, QPushButton,
+    QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QTabWidget,
+    QWidget, QFormLayout, QComboBox, QLineEdit, QPlainTextEdit,
+    QSpinBox, QDoubleSpinBox, QCheckBox, QPushButton, QScrollArea,
     QGroupBox, QDialogButtonBox, QLabel,
 )
 
@@ -18,6 +18,8 @@ from core.llm.connection_test import (
     test_cloud_stt_connection,
     test_llm_connection,
 )
+from core.stt.glossary import DEFAULT_DOMAIN_PACKS, DOMAIN_HOTWORD_PACKS
+from core.stt.sensevoice_local import SenseVoiceLocalEngine
 from core.stt.whisper_local import WhisperLocalEngine
 from ui.device_combo import OutputDeviceComboBox
 from utils.i18n import tr
@@ -102,17 +104,46 @@ class SettingsDialog(QDialog):
         self.output_device.setMinimumWidth(320)
         form.addRow("采集的播放设备", self.output_device)
 
+        self.vad_engine = QComboBox()
+        self.vad_engine.addItem("Silero 神经网 VAD（推荐，抗噪/极速断句）", "silero")
+        self.vad_engine.addItem("传统能量阈值 VAD（纯 Python 兜底）", "energy")
+        cur_vad = self.settings["audio"].get("vad_engine", "silero")
+        vad_idx = self.vad_engine.findData(cur_vad)
+        self.vad_engine.setCurrentIndex(vad_idx if vad_idx >= 0 else 0)
+        form.addRow("VAD 引擎", self.vad_engine)
+
         self.vad_sens = QSpinBox()
         self.vad_sens.setRange(0, 3)
         self.vad_sens.setValue(self.settings["audio"]["vad_sensitivity"])
         self.vad_sens.setToolTip("0=最灵敏, 3=最不灵敏")
         form.addRow("VAD 灵敏度", self.vad_sens)
 
+        silence_row = QHBoxLayout()
         self.silence_to = QDoubleSpinBox()
-        self.silence_to.setRange(0.5, 5.0)
-        self.silence_to.setSingleStep(0.1)
+        self.silence_to.setRange(0.3, 5.0)
+        self.silence_to.setSingleStep(0.05)
         self.silence_to.setValue(self.settings["audio"]["silence_timeout"])
-        form.addRow("静音超时(秒)", self.silence_to)
+        self.silence_to.setToolTip("面试官说完后停顿多久触发最终识别（推荐 0.50~0.55 秒）")
+        silence_row.addWidget(self.silence_to)
+
+        self.speed_preset = QComboBox()
+        self.speed_preset.addItem("极速 (0.40s)", 0.40)
+        self.speed_preset.addItem("推荐 (0.55s)", 0.55)
+        self.speed_preset.addItem("稳健 (0.85s)", 0.85)
+        self.speed_preset.addItem("自定义", None)
+        cur_to = float(self.settings["audio"]["silence_timeout"])
+        preset_matched = False
+        for i in range(self.speed_preset.count()):
+            val = self.speed_preset.itemData(i)
+            if val is not None and abs(val - cur_to) < 0.03:
+                self.speed_preset.setCurrentIndex(i)
+                preset_matched = True
+                break
+        if not preset_matched:
+            self.speed_preset.setCurrentIndex(self.speed_preset.count() - 1)
+        self.speed_preset.currentIndexChanged.connect(self._on_speed_preset_changed)
+        silence_row.addWidget(self.speed_preset)
+        form.addRow("断句静音超时(秒)", silence_row)
 
         self.min_duration = QDoubleSpinBox()
         self.min_duration.setRange(0.2, 3.0)
@@ -162,13 +193,22 @@ class SettingsDialog(QDialog):
         layout.addStretch()
         return widget
 
+    def _on_speed_preset_changed(self, index: int) -> None:
+        val = self.speed_preset.itemData(index)
+        if val is not None:
+            self.silence_to.setValue(float(val))
+
     def _create_stt_tab(self) -> QWidget:
-        """Create STT settings tab."""
+        """Create scrollable STT settings tab with dual local engines & glossary."""
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
         widget = QWidget()
         layout = QVBoxLayout(widget)
+        layout.setSpacing(8)
 
-        group = QGroupBox("语音识别引擎")
-        form = QFormLayout(group)
+        # ── Local Engine & Speed ──
+        local_group = QGroupBox("本地语音识别引擎（免费 / 低延迟）")
+        form = QFormLayout(local_group)
 
         self.stt_engine = QComboBox()
         self.stt_engine.addItems(["local", "cloud"])
@@ -176,10 +216,30 @@ class SettingsDialog(QDialog):
         self.stt_engine.currentTextChanged.connect(self._on_stt_engine_changed)
         form.addRow("优先引擎", self.stt_engine)
 
+        backend_row = QHBoxLayout()
+        self.local_backend = QComboBox()
+        self.local_backend.addItem("Whisper (RTX GPU加速 + 热词加权)", "whisper")
+        self.local_backend.addItem("SenseVoice (阿里极速中英混说 <80ms)", "sensevoice")
+        cur_backend = self.settings["stt"]["local"].get("backend", "whisper")
+        b_idx = self.local_backend.findData(cur_backend)
+        self.local_backend.setCurrentIndex(b_idx if b_idx >= 0 else 0)
+        self.local_backend.currentIndexChanged.connect(self._on_local_backend_changed)
+        backend_row.addWidget(self.local_backend, stretch=1)
+
+        self.sensevoice_cache_label = QLabel()
+        self.sensevoice_cache_label.setStyleSheet("font-size: 12px;")
+        backend_row.addWidget(self.sensevoice_cache_label)
+        form.addRow("本地引擎", backend_row)
+
         model_row = QHBoxLayout()
         self.whisper_model = QComboBox()
-        self.whisper_model.addItems(["tiny", "base", "small", "medium", "large-v3"])
-        self.whisper_model.setCurrentText(self.settings["stt"]["local"]["model_size"])
+        self.whisper_model.addItems(
+            ["tiny", "base", "small", "medium", "large-v3-turbo", "large-v3"]
+        )
+        cur_model = self.settings["stt"]["local"].get("model_size", "large-v3-turbo")
+        if self.whisper_model.findText(cur_model) < 0:
+            self.whisper_model.addItem(cur_model)
+        self.whisper_model.setCurrentText(cur_model)
         self.whisper_model.currentTextChanged.connect(self._update_model_cache_status)
         model_row.addWidget(self.whisper_model, stretch=1)
 
@@ -188,27 +248,94 @@ class SettingsDialog(QDialog):
         model_row.addWidget(self.model_cache_label)
         form.addRow("Whisper 模型", model_row)
 
+        self.stt_language = QComboBox()
+        self.stt_language.addItem("中文 + 英文术语混说 (zh，推荐)", "zh")
+        self.stt_language.addItem("自动检测 (auto，多语种)", "auto")
+        self.stt_language.addItem("日语 + 英文术语混说 (ja)", "ja")
+        self.stt_language.addItem("纯英文 (en)", "en")
+        cur_stt_lang = self.settings["stt"]["local"].get("language", "zh")
+        l_idx = self.stt_language.findData(cur_stt_lang)
+        self.stt_language.setCurrentIndex(l_idx if l_idx >= 0 else 0)
+        self.stt_language.setToolTip(
+            "锁定主语种可跳过 Whisper 语种探测（更省时间），"
+            "并防止中英夹杂短句被误判成其他语言"
+        )
+        form.addRow("识别主语种", self.stt_language)
+
+        dev_row = QHBoxLayout()
         self.stt_device = QComboBox()
         self.stt_device.addItems(["auto", "cpu", "cuda"])
         self.stt_device.setCurrentText(self.settings["stt"]["local"]["device"])
-        form.addRow("推理设备", self.stt_device)
+        dev_row.addWidget(self.stt_device)
+
+        cuda_label = QLabel(WhisperLocalEngine.get_cuda_status_text())
+        cuda_ok = "就绪" in cuda_label.text()
+        cuda_label.setStyleSheet(
+            f"font-size: 12px; color: {'#a6e3a1' if cuda_ok else '#f9e2af'};"
+        )
+        dev_row.addWidget(cuda_label, stretch=1)
+        form.addRow("推理设备", dev_row)
 
         self.hf_mirror = QLineEdit()
         self.hf_mirror.setText(self.settings["stt"]["local"].get("hf_mirror", ""))
         self.hf_mirror.setPlaceholderText("如 https://hf-mirror.com（国内用户建议填写）")
         form.addRow("HF 镜像", self.hf_mirror)
 
+        layout.addWidget(local_group)
+
+        # ── Domain Hotwords & Homophone Corrections ──
+        glossary_group = QGroupBox("专有名词词库 & 中英混说纠错")
+        g_form = QFormLayout(glossary_group)
+
+        packs_widget = QWidget()
+        packs_grid = QGridLayout(packs_widget)
+        packs_grid.setContentsMargins(0, 0, 0, 0)
+        packs_grid.setHorizontalSpacing(10)
+        packs_grid.setVerticalSpacing(4)
+        enabled_packs = set(
+            self.settings["stt"]["local"].get("domain_packs", DEFAULT_DOMAIN_PACKS)
+        )
+        self._domain_pack_checks: dict[str, QCheckBox] = {}
+        for idx, (pack_id, meta) in enumerate(DOMAIN_HOTWORD_PACKS.items()):
+            cb = QCheckBox(str(meta["label"]))
+            cb.setChecked(pack_id in enabled_packs)
+            terms_preview = ", ".join(list(meta["terms"])[:8])  # type: ignore[arg-type]
+            cb.setToolTip(f"内置高频词：{terms_preview} ...")
+            self._domain_pack_checks[pack_id] = cb
+            packs_grid.addWidget(cb, idx // 3, idx % 3)
+        g_form.addRow("内置领域词包", packs_widget)
+
         self.custom_hotwords = QLineEdit()
         self.custom_hotwords.setText(
             self.settings["stt"]["local"].get("custom_hotwords", "")
         )
         self.custom_hotwords.setPlaceholderText(
-            "额外专有名词（逗号分隔），如：Kubernetes, マイクロサービス, 公司名"
+            "补充专词/公司名/黑话（逗号分隔），如：LangGraph, vLLM, SGLang, 字节"
         )
         self.custom_hotwords.setToolTip(
-            "会自动与个人情报/岗位 JD 提取的关键词合并，注入 Whisper 提高专有名词识别率"
+            "会自动与个人情报/JD/领域词包合并，同时注入 Whisper hotwords 束搜索加权与 LLM 容错提示"
         )
-        form.addRow("自定义识别热词", self.custom_hotwords)
+        g_form.addRow("自定义热词", self.custom_hotwords)
+
+        self.correction_rules = QPlainTextEdit()
+        self.correction_rules.setFixedHeight(60)
+        self.correction_rules.setPlainText(
+            self.settings["stt"]["local"].get("correction_rules", "")
+        )
+        self.correction_rules.setPlaceholderText(
+            "自定义同音纠错（每行一条「错词=正词」），例如：\n"
+            "拉格=RAG\n萝拉微调=LoRA微调"
+        )
+        self.correction_rules.setToolTip(
+            "语音识别出字后 <1ms 自动替换；右边的目标词也会自动加入 Whisper 热词"
+        )
+        g_form.addRow("同音纠错表", self.correction_rules)
+
+        layout.addWidget(glossary_group)
+
+        # ── Cloud STT (Optional) ──
+        cloud_group = QGroupBox("云端 STT（可选主引擎或兜底）")
+        c_form = QFormLayout(cloud_group)
 
         self.cloud_provider = QComboBox()
         self.cloud_provider.addItems(["openai"])
@@ -216,18 +343,18 @@ class SettingsDialog(QDialog):
         if self.cloud_provider.findText(current_cloud_provider) < 0:
             current_cloud_provider = "openai"
         self.cloud_provider.setCurrentText(current_cloud_provider)
-        form.addRow("云端提供商", self.cloud_provider)
+        c_form.addRow("云端提供商", self.cloud_provider)
 
         self.cloud_api_key = QLineEdit()
         self.cloud_api_key.setEchoMode(QLineEdit.EchoMode.Password)
         self.cloud_api_key.setText(self.settings["stt"]["cloud"]["api_key"])
         self.cloud_api_key.setPlaceholderText("输入云端 STT API Key（作为主引擎或兜底）")
-        form.addRow("云端 API Key", self.cloud_api_key)
+        c_form.addRow("云端 API Key", self.cloud_api_key)
 
         self.cloud_base_url = QLineEdit()
         self.cloud_base_url.setText(self.settings["stt"]["cloud"].get("base_url", ""))
         self.cloud_base_url.setPlaceholderText("留空使用官方地址，或填 OpenAI 兼容端点")
-        form.addRow("云端 STT Endpoint", self.cloud_base_url)
+        c_form.addRow("云端 STT Endpoint", self.cloud_base_url)
 
         stt_test_row = QHBoxLayout()
         self.test_stt_btn = QPushButton("🔌 测试云端 STT 连接")
@@ -240,14 +367,35 @@ class SettingsDialog(QDialog):
         self.stt_test_status.setWordWrap(True)
         self.stt_test_status.setStyleSheet("font-size: 12px; color: #a6adc8;")
         stt_test_row.addWidget(self.stt_test_status, stretch=1)
-        form.addRow("连接测试", stt_test_row)
+        c_form.addRow("连接测试", stt_test_row)
 
-        layout.addWidget(group)
+        layout.addWidget(cloud_group)
         layout.addStretch()
 
         self._update_model_cache_status(self.whisper_model.currentText())
+        self._on_local_backend_changed(self.local_backend.currentIndex())
         self._on_stt_engine_changed(self.settings["stt"]["engine"])
-        return widget
+
+        scroll.setWidget(widget)
+        return scroll
+
+    def _on_local_backend_changed(self, _index: int) -> None:
+        backend = self.local_backend.currentData() or "whisper"
+        is_sv = (backend == "sensevoice")
+        if is_sv:
+            if not SenseVoiceLocalEngine.is_package_installed():
+                self.sensevoice_cache_label.setText("✗ 缺 sherpa-onnx")
+                self.sensevoice_cache_label.setStyleSheet("color: #f38ba8; font-size: 12px;")
+            elif SenseVoiceLocalEngine.is_model_cached():
+                self.sensevoice_cache_label.setText("✓ 模型已缓存")
+                self.sensevoice_cache_label.setStyleSheet("color: #a6e3a1; font-size: 12px;")
+            else:
+                self.sensevoice_cache_label.setText("⚠ 将自动下载 (~230MB)")
+                self.sensevoice_cache_label.setStyleSheet("color: #f9e2af; font-size: 12px;")
+        else:
+            self.sensevoice_cache_label.setText("")
+        self.whisper_model.setEnabled(not is_sv)
+        self.stt_device.setEnabled(not is_sv)
 
     def _update_model_cache_status(self, model_size: str) -> None:
         if WhisperLocalEngine.is_model_cached(model_size):
@@ -281,11 +429,10 @@ class SettingsDialog(QDialog):
 
     def _on_stt_engine_changed(self, engine: str) -> None:
         """Keep fallback controls accessible while highlighting primary engine."""
-        # Local controls are always editable as fallback/primary; highlight
-        # via enabled state only when appropriate. Cloud key stays editable
-        # even in local mode so users can configure cloud fallback!
-        self.whisper_model.setEnabled(True)
-        self.stt_device.setEnabled(True)
+        is_sv = (self.local_backend.currentData() == "sensevoice")
+        self.local_backend.setEnabled(True)
+        self.whisper_model.setEnabled(not is_sv)
+        self.stt_device.setEnabled(not is_sv)
         self.hf_mirror.setEnabled(True)
         self.cloud_provider.setEnabled(True)
         self.cloud_api_key.setEnabled(True)
@@ -538,6 +685,9 @@ class SettingsDialog(QDialog):
         self.settings["audio"]["output_device_name"] = (
             self.output_device.current_endpoint_name()
         )
+        self.settings["audio"]["vad_engine"] = (
+            self.vad_engine.currentData() or "silero"
+        )
         self.settings["audio"]["vad_sensitivity"] = self.vad_sens.value()
         self.settings["audio"]["silence_timeout"] = self.silence_to.value()
         self.settings["audio"]["min_speech_duration"] = self.min_duration.value()
@@ -554,10 +704,22 @@ class SettingsDialog(QDialog):
 
         # STT
         self.settings["stt"]["engine"] = self.stt_engine.currentText()
+        self.settings["stt"]["local"]["backend"] = (
+            self.local_backend.currentData() or "whisper"
+        )
         self.settings["stt"]["local"]["model_size"] = self.whisper_model.currentText()
+        self.settings["stt"]["local"]["language"] = (
+            self.stt_language.currentData() or "zh"
+        )
         self.settings["stt"]["local"]["device"] = self.stt_device.currentText()
         self.settings["stt"]["local"]["hf_mirror"] = _normalize_url(self.hf_mirror.text())
+        self.settings["stt"]["local"]["domain_packs"] = [
+            pid for pid, cb in self._domain_pack_checks.items() if cb.isChecked()
+        ]
         self.settings["stt"]["local"]["custom_hotwords"] = self.custom_hotwords.text().strip()
+        self.settings["stt"]["local"]["correction_rules"] = (
+            self.correction_rules.toPlainText().strip()
+        )
         self.settings["stt"]["cloud"]["provider"] = self.cloud_provider.currentText()
         self.settings["stt"]["cloud"]["api_key"] = self.cloud_api_key.text()
         self.settings["stt"]["cloud"]["base_url"] = _normalize_url(

@@ -8,12 +8,16 @@ Windows 平台的网络面试实时辅助工具。基于 Windows Core Audio WASA
 - 🔊 **采集设备随时切换**：主界面电平条左侧一键切换监听哪个播放设备（默认跟随系统默认设备），换设备立即生效；指定设备拔掉时自动回退并提示
 - 🎤 **麦克风发言模式**：点击「🎤 我要发言」或按 `Ctrl+Shift+M` 切到真实麦克风录制，实时显示录音时长与倒计时预警；结束发言后自动合并面试官上下文与本人语音发给大模型，支持可选「发言结束后自动恢复监听」
 - 🛡️ **防共享屏幕隐身 & 老板键**：默认开启 Windows `WDA_EXCLUDEFROMCAPTURE`（Zoom / Teams / 腾讯会议共享屏幕与截屏完全不可见，仅自己屏幕可见）；主界面一键切换隐身、支持不透明度调节与 `Ctrl+Shift+H` 一键隐藏/恢复
-- ⚡ **LLM 流式输出 & 要点先行**：支持 Claude / OpenAI / Gemini / DeepSeek / 自定义兼容端点，流式逐字渲染；默认先给 2–3 条 `【核心要点】` 方便秒看开口，再给 `【口语回答】`
+- ⚡ **亚 0.5 秒实时流式语音识别**：内置神经网 **Silero VAD（ONNX）** + 30ms 轮询 + 0.40–0.55s 极速断句；说话期间每 300ms 实时刷新当前句字幕，终稿识别优先抢占杜绝锁阻塞；按 `Ctrl+Shift+A` 可在面试官说话中直接抢答
+- 🗣️ **双本地 STT 引擎一键切换（免费 + RTX GPU 加速）**：
+  - **Whisper（`large-v3-turbo` 等）**：自动挂载 pip 安装的 CUDA 12 运行库解锁 NVIDIA GPU 加速（`int8_float16` + 后台预热），支持原生 `hotwords` 束搜索加权与自然语言 `initial_prompt`
+  - **SenseVoice（阿里 FunASR ONNX）**：通过 `sherpa-onnx` 本地运行（<80ms 极速延迟，0 显存占用），专精中文+英文黑话混说与自动标点 ITN；主界面一键切换
+- 📚 **领域专词热词包 & 同音词纠错**：内置 AI/大模型、数据、软件工程、云计算、技术支持/SRE、产品设计 6 大词包，结合简历、岗位 JD、自定义热词与同音纠错表（<1ms 纠偏 + 规范技术缩写大小写），并向 LLM 注入容错词表兜底
+- 🚀 **LLM 流式输出 & 连接预热**：支持 Claude / OpenAI / Gemini / DeepSeek / 自定义兼容端点，开始监听时自动预热 IPv4 HTTPS/TLS 长连接（0 token 消耗）；流式逐字渲染，默认先给 2–3 条 `【核心要点】` 方便秒看开口，再给 `【口语回答】`
 - 🧠 **多轮对话记忆 & 历史问答回溯**：支持保留最近 N 轮上下文应对面试官追问；回答区支持 `◀ / ▶` 历史翻页、`🔒 锁定回答`（防止朗读时被新回答顶掉）、`🧹 新面试` 清空会话、`A- / A+` 字号调节
 - ✏️ **问题可编辑 & 自动/手动双模式**：问题框支持直接改错别字或粘贴题目 `Ctrl+Enter` 重新生成；主工具栏一键切换「⚡ 自动模式 / ✋ 手动模式」与「回答语言快捷锁定」
-- 📝 **个人简历 + 岗位 JD + Whisper 热词注入**：SQLite 本地多套简历管理，新增「岗位 JD」页签；自动提取简历技能、项目与 JD 技术专有名词（加上自定义热词）注入 Whisper `initial_prompt` 提高识别准确率
-- 🗣️ **离线优先 STT & 异步加载**：本地 `faster-whisper` 优先加载本地缓存并后台异步初始化（秒开窗口，自动用 `ctranslate2` 检测 CUDA）；支持按设置切换云端 OpenAI Whisper 兼容接口；本地实时预览永不消耗付费云端额度
-- ⚙️ **设置即时热重载 & 连接测试**：修改 API Key、模型、VAD 参数、快捷键、隐身、透明度后无需重启即时生效；内置免费 `/models` 连通性测试按钮与本地 Whisper 缓存状态显示
+- 📝 **个人简历 + 岗位 JD 管理**：SQLite 本地多套简历管理，新增「岗位 JD」页签，自动提取技能、项目与 JD 关键词汇入 STT 热词与 LLM 语境
+- ⚙️ **设置即时热重载 & 连接测试**：修改 API Key、模型、VAD 引擎、本地 STT 引擎、热词、快捷键、隐身、透明度后无需重启即时生效；内置免费 `/models` 连通性测试按钮与本地模型缓存/CUDA 状态显示
 - 🌍 **多语言作答**：支持中、英、日、韩、德、法、西；日语自动使用商务敬语（敬語・謙譲語）并对汉字词汇标注平假名读音（ふりがな）
 - 🎨 **暗色主题 & 原生系统托盘**：Catppuccin 暗色界面，使用原生 PyQt6 系统托盘（无跨线程崩溃隐患）
 
@@ -78,10 +82,12 @@ interview-assistant/
 │   ├── audio/
 │   │   ├── capture.py             # 采集管理、增量消费游标、麦克风去重与索引恢复
 │   │   ├── wasapi_loopback.py     # 纯 ctypes WASAPI 回环采集与断流通知
-│   │   └── vad.py                 # 纯 Python 自适应能量阈值 VAD
+│   │   └── vad.py                 # 神经网 Silero VAD (ONNX) + 能量阈值 VAD 兜底
 │   ├── stt/
-│   │   ├── base.py                # STT 抽象、优先引擎路由与本地预览成本保护
-│   │   ├── whisper_local.py       # faster-whisper 本地离线优先引擎 + CUDA 检测
+│   │   ├── base.py                # STT 抽象、优先引擎路由、纠错与延迟统计
+│   │   ├── glossary.py            # 6 大领域专词包、Whisper hotwords 合成与同音纠错
+│   │   ├── whisper_local.py       # faster-whisper 本地 GPU/CPU 引擎（CUDA 自动挂载 + 抢占式预览）
+│   │   ├── sensevoice_local.py    # 阿里 FunASR SenseVoiceSmall 本地 ONNX 引擎（sherpa-onnx）
 │   │   └── cloud_engines.py       # OpenAI 兼容云端 Whisper 引擎
 │   ├── llm/
 │   │   ├── base.py                # LLM 抽象、流式与多轮历史路由
@@ -104,12 +110,13 @@ interview-assistant/
 │   ├── window_stealth.py          # Windows WDA_EXCLUDEFROMCAPTURE 防共享屏幕隐身
 │   ├── logger.py                  # 轮转日志器
 │   └── i18n.py                    # 界面文案
-└── tests/                         # 9 套独立回归测试脚本（无测试框架依赖，0 付费 API 调用）
+└── tests/                         # 10 套独立回归测试脚本（无测试框架依赖，0 付费 API 调用）
     ├── run_all.py                 # 一键运行全部套件
     ├── test_mic_mode_flow.py      # 麦克风发言模式状态机
     ├── test_ui_rendering.py       # 按钮几何与 QSS 实际像素渲染
     ├── test_settings_roundtrip.py # 设置对话框读写
     ├── test_fixes_and_ux.py       # 核心 Bug 修复与全部 UX 功能离线回归
+    ├── test_realtime_stt_upgrade.py # Silero VAD、GPU Whisper、SenseVoice 与热词纠错回归
     ├── test_output_device_selection.py
     ├── test_audio_routing.py
     ├── test_capture_stack.py

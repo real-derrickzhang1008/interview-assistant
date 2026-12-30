@@ -27,8 +27,14 @@ from utils.i18n import tr
 from utils.window_stealth import apply_window_stealth
 
 from core.audio.capture import AudioCapture
-from core.audio.vad import EnergyVAD, SpeechSegment
+from core.audio.vad import EnergyVAD, SileroVAD, SpeechSegment, create_vad
 from core.stt.base import STTRouter
+from core.stt.glossary import (
+    DEFAULT_DOMAIN_PACKS,
+    build_stt_hints,
+    parse_correction_rules,
+)
+from core.stt.sensevoice_local import SenseVoiceLocalEngine
 from core.stt.whisper_local import WhisperLocalEngine
 from core.stt.cloud_engines import OpenAIWhisperEngine
 from core.llm.base import LLMRouter
@@ -107,15 +113,18 @@ class MainWindow(QMainWindow):
         self._processing = False
         self._auto_mode = bool(self.settings["ui"].get("auto_mode", True))
         self._cont_stt_counter = 0
-        self._cont_stt_interval = 8   # 8 * 100ms = 0.8 seconds
+        self._vad_poll_ms = 30        # 30ms VAD polling (down from 100ms)
+        self._cont_stt_interval = 10  # 10 * 30ms = 300ms live caption refresh
         self._streaming_question = ""
         self._stt_generation = 0
         self._last_valid_question = ""
+        self._llm_glossary = ""
 
         # Single-flight + staleness guards for continuous / mic live preview
         self._preview_lock = threading.Lock()
         self._preview_in_flight = False
         self._last_preview_cursor: tuple[int, int] = (-1, -1)
+        self._last_preview_speech_samples: int = 0
 
         # Audio source state machine
         self._audio_state = AUDIO_IDLE
@@ -174,7 +183,8 @@ class MainWindow(QMainWindow):
         self.audio_capture.output_endpoint_id = (
             audio_cfg.get("output_device_id") or None
         )
-        self.vad = EnergyVAD(
+        self.vad = create_vad(
+            engine=audio_cfg.get("vad_engine", "silero"),
             sample_rate=audio_cfg["sample_rate"],
             sensitivity=audio_cfg["vad_sensitivity"],
             silence_timeout=audio_cfg["silence_timeout"],
@@ -198,6 +208,20 @@ class MainWindow(QMainWindow):
             os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
             logger.info(f"Set HF_ENDPOINT={hf_mirror} (Xet disabled)")
 
+    def _build_local_stt_engine(self, stt_cfg: dict):
+        """Instantiate the configured local STT backend (Whisper or SenseVoice)."""
+        local_cfg = stt_cfg.get("local", {})
+        backend = (local_cfg.get("backend", "whisper") or "whisper").lower()
+        stt_lang = (local_cfg.get("language", "zh") or "auto").lower()
+        if backend == "sensevoice":
+            return SenseVoiceLocalEngine(language=stt_lang)
+        return WhisperLocalEngine(
+            model_size=local_cfg.get("model_size", "large-v3-turbo"),
+            device=local_cfg.get("device", "auto"),
+            compute_type=local_cfg.get("compute_type", "auto"),
+            default_language=stt_lang,
+        )
+
     def _init_stt(self) -> None:
         """Initialize STT engine router without blocking on model load."""
         stt_cfg = self.settings["stt"]
@@ -205,13 +229,7 @@ class MainWindow(QMainWindow):
 
         self.stt_router = STTRouter()
         self.stt_router.set_preferred_engine(stt_cfg.get("engine", "local"))
-
-        local = WhisperLocalEngine(
-            model_size=stt_cfg["local"]["model_size"],
-            device=stt_cfg["local"]["device"],
-            compute_type=stt_cfg["local"].get("compute_type", "auto"),
-        )
-        self.stt_router.set_local(local)
+        self.stt_router.set_local(self._build_local_stt_engine(stt_cfg))
 
         cloud = OpenAIWhisperEngine(
             api_key=stt_cfg["cloud"].get("api_key", ""),
@@ -222,14 +240,16 @@ class MainWindow(QMainWindow):
         self.stt_router.set_cloud(cloud)
 
     def _start_background_stt_preload(self) -> None:
-        """Load the local Whisper model off the UI thread so startup is instant."""
+        """Load the local STT model off the UI thread so startup is instant."""
         local_engine = self.stt_router._local_engine
-        if local_engine is None or not isinstance(local_engine, WhisperLocalEngine):
+        if local_engine is None or not isinstance(
+            local_engine, (WhisperLocalEngine, SenseVoiceLocalEngine)
+        ):
             return
         if local_engine.is_ready_nonblocking:
             return
 
-        def _worker(engine: WhisperLocalEngine) -> None:
+        def _worker(engine) -> None:
             ok = engine.preload()
             try:
                 self.stt_ready_signal.emit(ok, engine.name)
@@ -239,7 +259,7 @@ class MainWindow(QMainWindow):
         threading.Thread(
             target=_worker,
             args=(local_engine,),
-            name="whisper-preload",
+            name="stt-preload",
             daemon=True,
         ).start()
 
@@ -285,6 +305,7 @@ class MainWindow(QMainWindow):
             self.llm_router.register(key, client)
 
         self.llm_router.set_active(llm_cfg["provider"])
+        self.llm_router.set_glossary(getattr(self, "_llm_glossary", ""))
 
     def _init_hotkeys(self) -> None:
         self.hotkey_handler = HotkeyHandler()
@@ -362,8 +383,8 @@ class MainWindow(QMainWindow):
             "系统",
         )
         self._emit_transcript(
-            f"VAD灵敏度: {self.settings['audio']['vad_sensitivity']} "
-            f"(0=最灵敏, 3=最不灵敏)",
+            f"VAD引擎: {self.vad.engine_name} | 灵敏度: {self.settings['audio']['vad_sensitivity']} "
+            f"| 断句静音: {self.settings['audio']['silence_timeout']:.2f}s",
             "系统",
         )
 
@@ -420,6 +441,9 @@ class MainWindow(QMainWindow):
         )
         self.answer_panel.set_answer_language(
             self.settings["llm"].get("answer_language", "auto")
+        )
+        self.answer_panel.set_stt_backend(
+            self.settings["stt"]["local"].get("backend", "whisper")
         )
         splitter.addWidget(self.answer_panel)
 
@@ -508,6 +532,7 @@ class MainWindow(QMainWindow):
         self.answer_panel.stealth_toggled.connect(self._on_stealth_toggled)
         self.answer_panel.auto_mode_toggled.connect(self._on_auto_mode_toggled)
         self.answer_panel.answer_language_changed.connect(self._on_answer_language_changed)
+        self.answer_panel.stt_backend_changed.connect(self._on_stt_backend_changed)
         self.answer_panel.regenerate_requested.connect(self._on_manual_question_submit)
         self.answer_panel.new_session_requested.connect(self._on_new_interview_session)
         self.profile_panel.hotwords_changed.connect(lambda _: self._sync_stt_hotwords())
@@ -563,12 +588,61 @@ class MainWindow(QMainWindow):
         )
 
     def _sync_stt_hotwords(self) -> None:
-        """Combine profile/JD hotwords with user custom hotwords for Whisper."""
-        custom = (self.settings["stt"]["local"].get("custom_hotwords", "") or "").strip()
-        profile_hw = self.profile_panel.get_hotwords().strip()
-        parts = [p for p in (custom, profile_hw) if p]
-        combined = ", ".join(parts)[:220]
-        self.stt_router.set_initial_prompt(combined)
+        """Synthesize Whisper hotwords, natural-language prompt, correction
+        rules, and LLM glossary from profile/JD, domain packs, and custom terms.
+        """
+        local_cfg = self.settings["stt"]["local"]
+        custom = (local_cfg.get("custom_hotwords", "") or "").strip()
+        correction_raw = (local_cfg.get("correction_rules", "") or "").strip()
+        domain_packs = local_cfg.get("domain_packs", DEFAULT_DOMAIN_PACKS)
+        stt_lang = (local_cfg.get("language", "zh") or "auto").lower()
+
+        hints = build_stt_hints(
+            custom_hotwords=custom,
+            profile_hotwords=self.profile_panel.get_hotwords(),
+            domain_packs=domain_packs,
+            correction_rules=correction_raw,
+            stt_language=stt_lang,
+            position=self.profile_panel.get_desired_position(),
+        )
+        self.stt_router.set_hotwords(hints.hotwords)
+        self.stt_router.set_initial_prompt(hints.initial_prompt)
+        self.stt_router.set_default_language(stt_lang)
+        self.stt_router.set_correction_rules(parse_correction_rules(correction_raw))
+        self._llm_glossary = hints.llm_glossary
+        self.llm_router.set_glossary(self._llm_glossary)
+
+    def _on_stt_backend_changed(self, backend: str) -> None:
+        """One-click switch between local Whisper (GPU/CPU) and SenseVoice."""
+        backend = (backend or "whisper").lower()
+        current = (
+            self.settings["stt"]["local"].get("backend", "whisper") or "whisper"
+        ).lower()
+        if backend == current:
+            return
+        self.settings["stt"]["local"]["backend"] = backend
+        try:
+            save_settings(self.settings)
+        except Exception as e:
+            logger.warning(f"Could not save STT backend setting: {e}")
+
+        old_local = self.stt_router._local_engine
+        if hasattr(old_local, "unload"):
+            try:
+                old_local.unload()
+            except Exception:
+                pass
+        new_local = self._build_local_stt_engine(self.settings["stt"])
+        self.stt_router.set_local(new_local)
+        self._sync_stt_hotwords()
+        self._update_status_bar()
+        label = (
+            "SenseVoice（阿里中英混说极速引擎）"
+            if backend == "sensevoice"
+            else f"Whisper-{self.settings['stt']['local'].get('model_size', 'large-v3-turbo')}"
+        )
+        self._emit_transcript(f"正在切换本地识别引擎 → {label}（后台加载中）...", "STT")
+        self._start_background_stt_preload()
 
     def _on_answer_language_changed(self, lang_code: str) -> None:
         self.settings["llm"]["answer_language"] = lang_code or "auto"
@@ -628,9 +702,16 @@ class MainWindow(QMainWindow):
             self._update_status_bar()
             self._emit_transcript("开始监听系统音频", "音频")
 
-            self._vad_timer.start(100)
+            self._vad_timer.start(self._vad_poll_ms)
             self._energy_log_timer.start(2000)
             self._cont_stt_counter = 0
+            self._last_preview_speech_samples = 0
+
+            # Pre-warm HTTPS/TLS socket to active LLM host (0 tokens, 0 cost)
+            if self._async_loop and not self._async_loop.is_closed():
+                asyncio.run_coroutine_threadsafe(
+                    self.llm_router.warm_up(), self._async_loop
+                )
 
             logger.info(f"Listening started ({route})")
         except Exception as e:
@@ -756,17 +837,23 @@ class MainWindow(QMainWindow):
             and self.vad.is_speaking
         ):
             # WASAPI loopback legitimately stops delivering packets when the
-            # render endpoint goes idle. Feed synthetic silence frames so an
-            # in-progress utterance finishes after silence_timeout instead of
-            # hanging forever.
-            silence_samples = int(self.audio_capture.get_sample_rate() * 0.1)
+            # render endpoint goes idle. Feed one Silero frame (512 samples =
+            # 32ms at 16kHz) per poll so an in-progress utterance finishes right
+            # on silence_timeout instead of hanging.
+            silence_samples = max(
+                int(self.audio_capture.get_sample_rate() * (self._vad_poll_ms / 1000.0)),
+                512 if isinstance(self.vad, SileroVAD) else 320,
+            )
             self.vad.process_audio(np.zeros(silence_samples, dtype=np.float32))
+
+        if not self.vad.is_speaking:
+            self._last_preview_speech_samples = 0
+            return
 
         self._cont_stt_counter += 1
         if self._cont_stt_counter >= self._cont_stt_interval:
             self._cont_stt_counter = 0
-            if not self._processing:
-                self._run_continuous_stt()
+            self._run_continuous_stt()
 
     def _log_energy(self) -> None:
         """Periodically log audio energy and VAD state to transcript."""
@@ -776,14 +863,20 @@ class MainWindow(QMainWindow):
         if len(audio) == 0:
             return
         rms = float(np.sqrt(np.mean(audio ** 2)))
-        nf = self.vad.noise_floor
         threshold = self.vad.threshold
         speaking = "🔊" if self.vad.is_speaking else "🔇"
 
-        self._emit_transcript(
-            f"{speaking} RMS={rms:.4f} 噪声基准={nf:.5f} 阈值={threshold:.5f}",
-            "电频",
-        )
+        if isinstance(self.vad, SileroVAD):
+            self._emit_transcript(
+                f"{speaking} RMS={rms:.4f} 语音概率={self.vad.last_speech_prob:.2f} 阈值={threshold:.2f}",
+                "电频",
+            )
+        else:
+            nf = self.vad.noise_floor
+            self._emit_transcript(
+                f"{speaking} RMS={rms:.4f} 噪声基准={nf:.5f} 阈值={threshold:.5f}",
+                "电频",
+            )
 
     def _try_acquire_preview_slot(self) -> bool:
         with self._preview_lock:
@@ -797,24 +890,29 @@ class MainWindow(QMainWindow):
             self._preview_in_flight = False
 
     def _run_continuous_stt(self) -> None:
-        """Run local-only live captioning when fresh audio has arrived."""
-        cursor = self.audio_capture.write_cursor_state
-        if cursor == self._last_preview_cursor:
-            return  # No new audio since previous preview (prevents idle spin)
-
-        audio = self.audio_capture.get_recent_audio(12.0)
-        duration = len(audio) / max(1, self.audio_capture.get_sample_rate())
-        if duration < 1.0:
+        """Run fast local-only live captioning strictly on the current active
+        utterance (~300ms cadence, never drags previous answered questions).
+        """
+        if not self.vad.is_speaking:
             return
 
-        rms = float(np.sqrt(np.mean(audio ** 2)))
-        if rms < 0.0005:
+        sr = max(1, self.audio_capture.get_sample_rate())
+        audio = self.vad.get_current_speech_audio(max_seconds=10.0)
+        if len(audio) == 0:
+            return
+
+        duration = len(audio) / sr
+        if duration < 0.4:
+            return
+
+        # Skip if fewer than ~120ms of new utterance audio arrived since last pass
+        if len(audio) <= self._last_preview_speech_samples + int(sr * 0.12):
             return
 
         if not self._try_acquire_preview_slot():
             return  # Previous preview still running; skip to avoid pile-up
 
-        self._last_preview_cursor = cursor
+        self._last_preview_speech_samples = len(audio)
         self._stt_generation += 1
         gen = self._stt_generation
 
@@ -879,7 +977,9 @@ class MainWindow(QMainWindow):
 
             # Invalidate any in-flight preview so it cannot overwrite final text
             self._stt_generation += 1
-            self._emit_transcript(f"识别结果: {question}", "STT")
+            latency_ms = self.stt_router.last_latency_ms
+            lat_tag = f" ({latency_ms:.0f}ms)" if latency_ms > 0 else ""
+            self._emit_transcript(f"识别结果{lat_tag}: {question}", "STT")
             self.question_signal.emit(question)
             logger.info(f"Question recognized: {question}")
 
@@ -1109,10 +1209,27 @@ class MainWindow(QMainWindow):
             return f"生成回答超时或失败: {e}"
 
     def _on_hotkey_triggered(self) -> None:
-        """Handle global hotkey press - manual trigger mode (GUI thread)."""
+        """Handle global hotkey press - instant early-trigger / manual capture."""
         if self._audio_state != AUDIO_SYSTEM:
             self._emit_transcript("请先点击「开始监听」", "系统")
             return
+
+        sr = max(1, self.audio_capture.get_sample_rate())
+        if self.vad.is_speaking:
+            logger.info("Hotkey triggered - instant flush of current utterance")
+            self._emit_transcript("快捷键抢答 - 立即截断当前语句并发送", "系统")
+            segment = self.vad.flush()
+            if segment is None:
+                audio = self.vad.get_current_speech_audio(max_seconds=15.0)
+                if len(audio) > 0:
+                    segment = SpeechSegment(
+                        audio=audio,
+                        start_time=0,
+                        end_time=len(audio) / sr,
+                    )
+            if segment is not None and len(segment.audio) > 0:
+                self._on_speech_segment(segment, force_answer=True)
+                return
 
         logger.info("Hotkey triggered - manual capture")
         self._emit_transcript("快捷键触发 - 手动捕获最近15秒音频", "系统")
@@ -1121,7 +1238,7 @@ class MainWindow(QMainWindow):
         segment = SpeechSegment(
             audio=audio,
             start_time=0,
-            end_time=len(audio) / max(1, self.audio_capture.get_sample_rate()),
+            end_time=len(audio) / sr,
         )
         self._on_speech_segment(segment, force_answer=True)
 
@@ -1277,9 +1394,10 @@ class MainWindow(QMainWindow):
             self._audio_state = AUDIO_SYSTEM
             self.answer_panel.set_listening_state(True)
             self.answer_panel.set_mic_state(False)
-            self._vad_timer.start(100)
+            self._vad_timer.start(self._vad_poll_ms)
             self._energy_log_timer.start(2000)
             self._cont_stt_counter = 0
+            self._last_preview_speech_samples = 0
             self._update_status_bar()
             self._emit_transcript(f"已自动恢复系统音频监听: {route}", "音频")
         except Exception as e:
@@ -1524,12 +1642,23 @@ class MainWindow(QMainWindow):
     def _apply_settings_hot_reload(self, old: dict, new: dict) -> None:
         """Apply updated settings immediately without requiring a restart."""
         # 1. Audio & VAD
+        audio_old = old["audio"]
         audio_new = new["audio"]
-        self.vad.configure(
-            sensitivity=audio_new["vad_sensitivity"],
-            silence_timeout=audio_new["silence_timeout"],
-            min_speech_duration=audio_new["min_speech_duration"],
-        )
+        if audio_old.get("vad_engine", "silero") != audio_new.get("vad_engine", "silero"):
+            self.vad = create_vad(
+                engine=audio_new.get("vad_engine", "silero"),
+                sample_rate=audio_new["sample_rate"],
+                sensitivity=audio_new["vad_sensitivity"],
+                silence_timeout=audio_new["silence_timeout"],
+                min_speech_duration=audio_new["min_speech_duration"],
+            )
+            self.vad.set_segment_callback(self._on_speech_segment)
+        else:
+            self.vad.configure(
+                sensitivity=audio_new["vad_sensitivity"],
+                silence_timeout=audio_new["silence_timeout"],
+                min_speech_duration=audio_new["min_speech_duration"],
+            )
 
         previous_endpoint = self.audio_capture.output_endpoint_id
         endpoint = audio_new.get("output_device_id") or None
@@ -1554,26 +1683,34 @@ class MainWindow(QMainWindow):
         )
         self.stt_router.set_cloud(cloud)
 
-        # Reload local Whisper only if local model params actually changed
+        # Reload local STT engine only if backend or model params actually changed
+        old_l = stt_old["local"]
+        new_l = stt_new["local"]
         local_changed = (
-            stt_old["local"].get("model_size") != stt_new["local"].get("model_size")
-            or stt_old["local"].get("device") != stt_new["local"].get("device")
-            or stt_old["local"].get("compute_type") != stt_new["local"].get("compute_type")
-            or stt_old["local"].get("hf_mirror") != stt_new["local"].get("hf_mirror")
+            old_l.get("backend", "whisper") != new_l.get("backend", "whisper")
+            or old_l.get("model_size") != new_l.get("model_size")
+            or old_l.get("device") != new_l.get("device")
+            or old_l.get("compute_type") != new_l.get("compute_type")
+            or old_l.get("hf_mirror") != new_l.get("hf_mirror")
+            or (
+                new_l.get("backend", "whisper") == "sensevoice"
+                and old_l.get("language") != new_l.get("language")
+            )
         )
         if local_changed:
             old_local = self.stt_router._local_engine
-            if isinstance(old_local, WhisperLocalEngine):
-                old_local.unload()
-            new_local = WhisperLocalEngine(
-                model_size=stt_new["local"]["model_size"],
-                device=stt_new["local"]["device"],
-                compute_type=stt_new["local"].get("compute_type", "auto"),
-            )
+            if hasattr(old_local, "unload"):
+                try:
+                    old_local.unload()
+                except Exception:
+                    pass
+            new_local = self._build_local_stt_engine(stt_new)
             self.stt_router.set_local(new_local)
             self._start_background_stt_preload()
 
-        # Re-sync hotwords (in case custom_hotwords changed)
+        self.answer_panel.set_stt_backend(new_l.get("backend", "whisper"))
+
+        # Re-sync hotwords, default language, correction rules & LLM glossary
         self._sync_stt_hotwords()
 
         # 3. LLM (close old async clients in background, rebuild router)

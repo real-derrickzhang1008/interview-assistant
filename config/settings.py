@@ -22,9 +22,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
         # user *what* they had chosen when that device is currently unplugged.
         "output_device_name": "",
         "sample_rate": 16000,
+        "vad_engine": "silero",     # "silero" (neural ONNX) or "energy"
         "vad_sensitivity": 2,       # 0-3, higher = less sensitive
-        "silence_timeout": 2.5,     # seconds of silence before end of segment
-        "min_speech_duration": 0.5, # minimum speech segment in seconds
+        "silence_timeout": 0.55,    # seconds of silence before end of segment
+        "min_speech_duration": 0.4, # minimum speech segment in seconds
         "buffer_duration": 30.0,    # ring buffer duration in seconds
         # Microphone used for the "my own voice" capture mode.
         # None/"" = auto-detect a real microphone (Stereo Mix is excluded,
@@ -37,11 +38,17 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "stt": {
         "engine": "local",          # "local" or "cloud"
         "local": {
-            "model_size": "tiny",   # tiny, base, small, medium, large-v3
-            "device": "auto",       # auto, cpu, cuda
-            "compute_type": "auto", # auto, float16, int8
-            "hf_mirror": "",       # HuggingFace mirror (e.g. https://hf-mirror.com)
-            "custom_hotwords": "", # Extra Whisper initial_prompt hotwords
+            "backend": "whisper",          # "whisper" or "sensevoice"
+            "model_size": "large-v3-turbo", # tiny, base, small, medium, large-v3-turbo, large-v3
+            "language": "zh",              # zh (ZH+EN mix), auto, ja, en, etc.
+            "device": "auto",              # auto, cpu, cuda
+            "compute_type": "auto",        # auto, int8_float16, float16, int8
+            "hf_mirror": "",               # HuggingFace mirror (e.g. https://hf-mirror.com)
+            "domain_packs": [
+                "ai_llm", "data", "swe", "cloud", "support_ops", "product",
+            ],
+            "custom_hotwords": "",         # Extra hotwords (comma-separated)
+            "correction_rules": "",        # Homophone fixes: wrong=right per line
         },
         "cloud": {
             "provider": "openai",   # openai (and compatible endpoints)

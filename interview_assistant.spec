@@ -8,9 +8,10 @@ PROJECT_DIR = Path(SPECPATH).absolute()
 
 # ── Hidden imports (C extensions & dynamic imports) ──
 hiddenimports = [
-    # faster-whisper & its native deps
+    # faster-whisper & sherpa-onnx native deps
     "faster_whisper",
     "ctranslate2",
+    "sherpa_onnx",
     "tokenizers",
     "onnxruntime",
     "av",

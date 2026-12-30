@@ -37,6 +37,7 @@ class ProfilePanel(QWidget):
         self._cached_profile_text = ""
         self._cached_jd_text = ""
         self._cached_hotwords = ""
+        self._cached_position = ""
 
         self._setup_ui()
         self._connect_change_signals()
@@ -255,13 +256,17 @@ class ProfilePanel(QWidget):
             ):
                 _add_term(token)
 
-        hotwords = ", ".join(hotword_terms[:30])[:220]
+        hotwords = ", ".join(hotword_terms[:40])[:360]
 
         with self._cache_lock:
-            changed = hotwords != self._cached_hotwords
+            changed = (
+                hotwords != self._cached_hotwords
+                or position != self._cached_position
+            )
             self._cached_profile_text = profile_text
             self._cached_jd_text = jd_text
             self._cached_hotwords = hotwords
+            self._cached_position = position
 
         if changed:
             self.hotwords_changed.emit(hotwords)
@@ -443,3 +448,8 @@ class ProfilePanel(QWidget):
         """Thread-safe snapshot of Whisper hotwords derived from the profile."""
         with self._cache_lock:
             return self._cached_hotwords
+
+    def get_desired_position(self) -> str:
+        """Thread-safe snapshot of target job position."""
+        with self._cache_lock:
+            return self._cached_position

@@ -26,6 +26,7 @@ SUITES: list[tuple[str, str, bool]] = [
     ("test_ui_rendering", "button geometry + applied QSS colours", False),
     ("test_settings_roundtrip", "settings dialog round-trip", False),
     ("test_fixes_and_ux", "bug fixes & high-priority UX upgrades", False),
+    ("test_realtime_stt_upgrade", "real-time Silero VAD, GPU Whisper, SenseVoice & glossary", False),
     ("test_output_device_selection", "capture-device picker + pinning", True),
     ("test_audio_routing", "capture routing + fallback chain", True),
     ("test_capture_stack", "integrated capture stack", True),

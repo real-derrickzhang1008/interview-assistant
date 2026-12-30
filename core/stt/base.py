@@ -1,11 +1,14 @@
-"""STT (Speech-to-Text) engine abstraction."""
+"""STT (Speech-to-Text) engine abstraction and router."""
 
 from abc import ABC, abstractmethod
 import logging
 import threading
-from typing import Optional
+import time
+from typing import Optional, Sequence
 
 import numpy as np
+
+from core.stt.glossary import apply_text_corrections
 
 logger = logging.getLogger(__name__)
 
@@ -19,13 +22,15 @@ class STTEngine(ABC):
         audio: np.ndarray,
         language: Optional[str] = None,
         initial_prompt: Optional[str] = None,
+        hotwords: Optional[str] = None,
     ) -> str:
         """Convert speech audio to text.
 
         Args:
             audio: 1D numpy array of float32 audio samples at 16kHz.
             language: Language code (e.g. 'zh', 'en', 'ja') or 'auto'.
-            initial_prompt: Optional hint/hotwords to bias recognition.
+            initial_prompt: Optional natural-language context hint.
+            hotwords: Optional space-separated hotwords for beam-search boost.
 
         Returns:
             Transcribed text string (empty string on failure).
@@ -37,10 +42,32 @@ class STTEngine(ABC):
         audio: np.ndarray,
         language: Optional[str] = None,
         initial_prompt: Optional[str] = None,
+        hotwords: Optional[str] = None,
     ) -> tuple[str, str]:
         """Return ``(text, detected_language)`` atomically."""
-        text = self.transcribe(audio, language, initial_prompt=initial_prompt)
+        try:
+            text = self.transcribe(
+                audio, language, initial_prompt=initial_prompt, hotwords=hotwords
+            )
+        except TypeError:
+            text = self.transcribe(audio, language, initial_prompt=initial_prompt)
         return text, getattr(self, "last_language", "auto")
+
+    def transcribe_fast_preview(
+        self,
+        audio: np.ndarray,
+        language: Optional[str] = None,
+        initial_prompt: Optional[str] = None,
+        hotwords: Optional[str] = None,
+    ) -> str:
+        """Low-latency live caption preview (yields to final passes)."""
+        text, _ = self.transcribe_with_language(
+            audio,
+            language=language,
+            initial_prompt=initial_prompt,
+            hotwords=hotwords,
+        )
+        return text
 
     @abstractmethod
     def is_available(self) -> bool:
@@ -63,8 +90,9 @@ class STTRouter:
     """Routes transcription requests to local/cloud engines honoring settings.
 
     Supports ``preferred_engine`` ("local" or "cloud") with automatic fallback,
-    local-only live preview (so captions never incur cloud API costs),
-    Whisper hotword ``initial_prompt`` injection, and race-free language return.
+    local-only fast live preview (zero cloud billing & zero lock contention),
+    Whisper ``hotwords`` + ``initial_prompt`` injection, post-STT glossary
+    correction, default recognition language hints, and latency telemetry.
     """
 
     def __init__(self) -> None:
@@ -72,7 +100,11 @@ class STTRouter:
         self._cloud_engine: Optional[STTEngine] = None
         self._preferred_engine: str = "local"
         self._initial_prompt: str = ""
+        self._hotwords: str = ""
+        self._default_language: Optional[str] = None
+        self._correction_rules: list[tuple[str, str]] = []
         self._last_language: str = "auto"
+        self._last_latency_ms: float = 0.0
         self._lock = threading.Lock()
 
     def set_local(self, engine: Optional[STTEngine]) -> None:
@@ -90,9 +122,25 @@ class STTRouter:
         return self._preferred_engine
 
     def set_initial_prompt(self, prompt: str) -> None:
-        """Set Whisper hotwords / context prompt (thread-safe)."""
+        """Set Whisper context prompt (thread-safe)."""
         with self._lock:
             self._initial_prompt = (prompt or "").strip()
+
+    def set_hotwords(self, hotwords: str) -> None:
+        """Set native faster-whisper hotwords string (thread-safe)."""
+        with self._lock:
+            self._hotwords = (hotwords or "").strip()
+
+    def set_default_language(self, language: Optional[str]) -> None:
+        """Set default STT recognition language ('auto'/None = detect)."""
+        lang = (language or "").strip().lower()
+        with self._lock:
+            self._default_language = None if (not lang or lang == "auto") else lang
+
+    def set_correction_rules(self, rules: Sequence[tuple[str, str]]) -> None:
+        """Set user-defined post-STT replacement rules (thread-safe)."""
+        with self._lock:
+            self._correction_rules = list(rules)
 
     def _ordered_engines(
         self, allow_cloud: bool = True
@@ -116,8 +164,6 @@ class STTRouter:
         for _, engine in self._ordered_engines(allow_cloud=True):
             if engine.is_ready_nonblocking:
                 return engine
-        # If local is configured but still loading in background, report it
-        # rather than misleadingly claiming "none".
         if self._preferred_engine == "local" and self._local_engine is not None:
             return self._local_engine
         if self._preferred_engine == "cloud" and self._cloud_engine is not None:
@@ -135,6 +181,33 @@ class STTRouter:
         with self._lock:
             return self._last_language
 
+    @property
+    def last_latency_ms(self) -> float:
+        """Elapsed inference time (ms) of the last final transcription."""
+        with self._lock:
+            return self._last_latency_ms
+
+    def _snapshot_hints(
+        self,
+        language: Optional[str],
+        initial_prompt: Optional[str],
+        hotwords: Optional[str],
+    ) -> tuple[Optional[str], Optional[str], Optional[str], list[tuple[str, str]]]:
+        with self._lock:
+            eff_lang = language if language is not None else self._default_language
+            eff_prompt = (
+                initial_prompt
+                if initial_prompt is not None
+                else (self._initial_prompt or None)
+            )
+            eff_hw = (
+                hotwords
+                if hotwords is not None
+                else (self._hotwords or None)
+            )
+            rules = list(self._correction_rules)
+        return eff_lang, eff_prompt, eff_hw, rules
+
     def transcribe(
         self,
         audio: np.ndarray,
@@ -142,6 +215,7 @@ class STTRouter:
         *,
         allow_cloud_fallback: bool = True,
         initial_prompt: Optional[str] = None,
+        hotwords: Optional[str] = None,
     ) -> str:
         """Transcribe audio using preferred engine first, then fallback."""
         text, _ = self.transcribe_with_language(
@@ -149,6 +223,7 @@ class STTRouter:
             language=language,
             allow_cloud_fallback=allow_cloud_fallback,
             initial_prompt=initial_prompt,
+            hotwords=hotwords,
         )
         return text
 
@@ -159,6 +234,7 @@ class STTRouter:
         *,
         allow_cloud_fallback: bool = True,
         initial_prompt: Optional[str] = None,
+        hotwords: Optional[str] = None,
     ) -> tuple[str, str]:
         """Transcribe audio and return ``(text, detected_language)`` atomically."""
         # Respect test monkeypatches of router.transcribe
@@ -166,22 +242,37 @@ class STTRouter:
             text = self.transcribe(audio, language)
             return text, self.last_language
 
-        prompt = initial_prompt
-        if prompt is None:
-            with self._lock:
-                prompt = self._initial_prompt or None
+        eff_lang, eff_prompt, eff_hw, rules = self._snapshot_hints(
+            language, initial_prompt, hotwords
+        )
 
         for label, engine in self._ordered_engines(allow_cloud=allow_cloud_fallback):
             if not engine.is_available():
                 continue
             try:
-                text, lang = engine.transcribe_with_language(
-                    audio, language, initial_prompt=prompt
-                )
+                t0 = time.perf_counter()
+                try:
+                    text, lang = engine.transcribe_with_language(
+                        audio,
+                        eff_lang,
+                        initial_prompt=eff_prompt,
+                        hotwords=eff_hw,
+                    )
+                except TypeError:
+                    # Compatibility with custom/legacy STTEngine subclasses
+                    text, lang = engine.transcribe_with_language(
+                        audio, eff_lang, initial_prompt=eff_prompt
+                    )
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                if text.strip():
+                    corrected = apply_text_corrections(text, rules)
+                    with self._lock:
+                        self._last_language = lang or "auto"
+                        self._last_latency_ms = elapsed_ms
+                    return corrected, (lang or "auto")
                 with self._lock:
                     self._last_language = lang or "auto"
-                if text.strip():
-                    return text, (lang or "auto")
+                    self._last_latency_ms = elapsed_ms
                 logger.debug(f"{label.capitalize()} STT returned empty, trying next...")
             except Exception as e:
                 logger.warning(f"{label.capitalize()} STT failed: {e}")
@@ -193,15 +284,25 @@ class STTRouter:
     def transcribe_preview(
         self, audio: np.ndarray, language: Optional[str] = None
     ) -> str:
-        """Transcribe for live caption preview: local-only, never bills cloud."""
+        """Fast local-only live caption preview (never bills cloud STT)."""
         if "transcribe" in self.__dict__:
             return self.transcribe(audio, language)
         if self._preferred_engine == "cloud":
-            # Do not fire paid cloud STT every 0.8s for live preview
             return ""
         if self._local_engine is None or not self._local_engine.is_ready_nonblocking:
             return ""
-        text, _ = self.transcribe_with_language(
-            audio, language=language, allow_cloud_fallback=False
+
+        eff_lang, eff_prompt, eff_hw, rules = self._snapshot_hints(
+            language, None, None
         )
-        return text
+        try:
+            text = self._local_engine.transcribe_fast_preview(
+                audio,
+                language=eff_lang,
+                initial_prompt=eff_prompt,
+                hotwords=eff_hw,
+            )
+            return apply_text_corrections(text, rules) if text.strip() else ""
+        except Exception as e:
+            logger.debug(f"Preview STT failed: {e}")
+            return ""

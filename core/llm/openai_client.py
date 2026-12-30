@@ -55,6 +55,21 @@ class OpenAIClient(LLMClient):
             self._client = AsyncOpenAI(**kwargs)
         return self._client
 
+    async def warm_up(self) -> None:
+        """Pre-establish DNS + TLS keep-alive socket without billing any tokens."""
+        client = self._get_client()
+        if client is None:
+            return
+        http_client = getattr(client, "_client", None)
+        if http_client is None:
+            return
+        url = (self.base_url or "https://api.openai.com/v1").rstrip("/") + "/"
+        try:
+            await http_client.head(url, timeout=4.0)
+            logger.debug(f"Warmed up HTTP/TLS pool for {self.provider_label}")
+        except Exception:
+            pass
+
     async def close(self) -> None:
         if self._client is not None:
             await self._client.close()
@@ -69,6 +84,7 @@ class OpenAIClient(LLMClient):
         *,
         history: Optional[list[dict[str, str]]] = None,
         job_description: str = "",
+        glossary: str = "",
         on_chunk: Optional[Callable[[str], None]] = None,
     ) -> str:
         client = self._get_client()
@@ -76,7 +92,10 @@ class OpenAIClient(LLMClient):
             return f"错误：{self.provider_label} API Key 未配置"
 
         system_prompt = build_system_prompt(
-            profile_text, language, job_description=job_description
+            profile_text,
+            language,
+            job_description=job_description,
+            glossary=glossary,
         )
         # A pre-built message (merged system audio + microphone text) wins
         # over the default single-question template.

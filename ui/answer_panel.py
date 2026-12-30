@@ -77,6 +77,7 @@ class AnswerPanel(QWidget):
     stealth_toggled = pyqtSignal(bool)         # screen-share stealth on/off
     auto_mode_toggled = pyqtSignal(bool)       # auto vs manual LLM trigger
     answer_language_changed = pyqtSignal(str)  # 'auto', 'zh', 'ja', 'en', ...
+    stt_backend_changed = pyqtSignal(str)      # 'whisper' or 'sensevoice'
     regenerate_requested = pyqtSignal(str)     # user edited/submitted question
     new_session_requested = pyqtSignal()       # clear history + merge context
 
@@ -169,13 +170,27 @@ class AnswerPanel(QWidget):
 
         layout.addLayout(toolbar)
 
-        # ── Capture device + audio level in one compact row ──
+        # ── Capture device + quick STT backend + audio level in one compact row ──
         audio_row = QHBoxLayout()
         audio_row.setSpacing(6)
 
         self.device_combo = OutputDeviceComboBox()
         self.device_combo.device_changed.connect(self.output_device_changed.emit)
         audio_row.addWidget(self.device_combo)
+
+        self.stt_backend_combo = QComboBox()
+        self.stt_backend_combo.addItem("🎙 Whisper", "whisper")
+        self.stt_backend_combo.addItem("⚡ SenseVoice", "sensevoice")
+        self.stt_backend_combo.setMaximumWidth(122)
+        self.stt_backend_combo.setToolTip(
+            "一键切换本地识别引擎：\n"
+            "• Whisper：GPU 加速 + 热词加权，支持多语种与长句\n"
+            "• SenseVoice：阿里 FunASR 极速引擎（<80ms），中文+英文黑话混说极强"
+        )
+        self.stt_backend_combo.currentIndexChanged.connect(
+            self._on_stt_backend_changed
+        )
+        audio_row.addWidget(self.stt_backend_combo)
 
         self.audio_level = QProgressBar()
         self.audio_level.setRange(0, 100)
@@ -335,6 +350,19 @@ class AnswerPanel(QWidget):
             return
         code = self.answer_lang_combo.itemData(index) or "auto"
         self.answer_language_changed.emit(code)
+
+    def _on_stt_backend_changed(self, index: int) -> None:
+        if index < 0:
+            return
+        backend = self.stt_backend_combo.itemData(index) or "whisper"
+        self.stt_backend_changed.emit(backend)
+
+    def set_stt_backend(self, backend: str) -> None:
+        """Select local STT backend in quick switcher without re-emitting."""
+        self.stt_backend_combo.blockSignals(True)
+        idx = self.stt_backend_combo.findData((backend or "whisper").lower())
+        self.stt_backend_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.stt_backend_combo.blockSignals(False)
 
     def _on_regenerate_clicked(self) -> None:
         text = self.question_text.toPlainText().strip()

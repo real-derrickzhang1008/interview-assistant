@@ -89,6 +89,16 @@ def main() -> int:
         return stt_state["next"]
 
     mw = MainWindow()
+    # This state-machine test injects synthetic white noise as "speech";
+    # neural SileroVAD properly rejects white noise, so use EnergyVAD here.
+    from core.audio.vad import EnergyVAD
+    mw.vad = EnergyVAD(
+        sample_rate=mw.settings["audio"]["sample_rate"],
+        sensitivity=mw.settings["audio"]["vad_sensitivity"],
+        silence_timeout=mw.settings["audio"]["silence_timeout"],
+        min_speech_duration=mw.settings["audio"]["min_speech_duration"],
+    )
+    mw.vad.set_segment_callback(mw._on_speech_segment)
     mw.stt_router.transcribe = fake_transcribe.__get__(
         mw.stt_router, type(mw.stt_router)
     )
@@ -238,7 +248,11 @@ def main() -> int:
         c.check("answer language follows the interviewer (ja)",
                 llm_calls[1]["language"] == "ja", llm_calls[1]["language"])
         c.check("answer displayed after merge",
-                "回答2" in mw.answer_panel.answer_text.toPlainText())
+                _harness.wait_for(
+                    app,
+                    lambda: "回答2" in mw.answer_panel.answer_text.toPlainText(),
+                    timeout=5.0,
+                ))
         c.check("merge context reset after the answer",
                 mw._system_context_text() == "", repr(mw._system_context_text()))
         c.check("question box shows both parts",
